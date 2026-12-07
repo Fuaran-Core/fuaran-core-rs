@@ -101,8 +101,11 @@ impl ChainRecord {
     }
 }
 
-/// Chain one record onto `anchor`; answers the record and the anchor after it.
-pub fn append(anchor: &Anchor, actor: &str, op: &str) -> (ChainRecord, Anchor) {
+/// Chain one record onto `anchor`; answers the record and the anchor after it, or
+/// `None` where `anchor` is FULL: at `u64::MAX` no anchor can follow the record,
+/// so none is hung there (Phase 779, DECISIONS.md D23).
+pub fn try_append(anchor: &Anchor, actor: &str, op: &str) -> Option<(ChainRecord, Anchor)> {
+    let seq = anchor.seq.checked_add(1)?;
     let hash = link(&anchor.prev_hash, &payload(anchor.seq, actor, op));
     let record = ChainRecord {
         seq: anchor.seq,
@@ -113,9 +116,21 @@ pub fn append(anchor: &Anchor, actor: &str, op: &str) -> (ChainRecord, Anchor) {
     };
     let next = Anchor {
         prev_hash: hash,
-        seq: anchor.seq + 1,
+        seq,
     };
-    (record, next)
+    Some((record, next))
+}
+
+/// Chain one record onto `anchor`; answers the record and the anchor after it.
+///
+/// # Panics
+///
+/// Where `anchor` is full (`seq == u64::MAX`, the anchor after the record at
+/// `u64::MAX - 1`); [`try_append`] is the total form. The sequence never wraps
+/// to `0`.
+pub fn append(anchor: &Anchor, actor: &str, op: &str) -> (ChainRecord, Anchor) {
+    try_append(anchor, actor, op)
+        .expect("a full anchor (seq u64::MAX) takes no record; try_append is the total form")
 }
 
 /// Why a walk stopped.
@@ -127,6 +142,8 @@ pub enum BreakReason {
     PrevHashBroken,
     /// The record's hash does not recompute from its members.
     HashMismatch,
+    /// The record stands at `u64::MAX`, after which no anchor exists (Phase 779).
+    SequenceExhausted,
 }
 
 impl BreakReason {
@@ -136,6 +153,7 @@ impl BreakReason {
             BreakReason::SequenceMismatch => "sequence-number mismatch",
             BreakReason::PrevHashBroken => "prev-hash link broken",
             BreakReason::HashMismatch => "hash mismatch (tampered op/actor/seq)",
+            BreakReason::SequenceExhausted => "sequence number exhausted",
         }
     }
 }
@@ -152,7 +170,8 @@ pub struct ChainBreak {
 
 /// Walk `records` from `anchor`, checking each record's sequence number, then
 /// its link, then its hash; the first fault is reported. An intact run answers
-/// the anchor the next record would hang from.
+/// the anchor the next record would hang from; a record at `u64::MAX`, after
+/// which there is none, is refused as `SequenceExhausted`.
 pub fn walk(anchor: &Anchor, records: &[ChainRecord]) -> Result<Anchor, ChainBreak> {
     let mut at = anchor.clone();
     for (index, r) in records.iter().enumerate() {
@@ -180,9 +199,16 @@ pub fn walk(anchor: &Anchor, records: &[ChainRecord]) -> Result<Anchor, ChainBre
         if recomputed != r.hash {
             return Err(fault(BreakReason::HashMismatch, recomputed, r.hash.clone()));
         }
+        let Some(seq) = r.seq.checked_add(1) else {
+            return Err(fault(
+                BreakReason::SequenceExhausted,
+                format!("a sequence number below {}", u64::MAX),
+                r.seq.to_string(),
+            ));
+        };
         at = Anchor {
             prev_hash: r.hash.clone(),
-            seq: r.seq + 1,
+            seq,
         };
     }
     Ok(at)

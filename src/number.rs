@@ -32,10 +32,12 @@ pub fn format_number(n: f64) -> String {
 ///   and a ≥2-digit zero-padded exponent;
 /// - negative zero collapses to `"0"`.
 ///
-/// The caller must ensure `f` is finite — `NaN` and `±Inf` are not representable on
-/// the wire and are rejected upstream. This mirrors the reference
-/// `formatFiniteDouble`; the shared corpus's `metric-float-*` fixtures pin the
-/// divergence-zone values.
+/// `NaN` and `±Inf` are not representable on the wire and a caller refuses them
+/// upstream; handed one anyway, this writes the reference's answer for it, the
+/// bare round-trip token `NaN` / `Infinity` / `-Infinity` (`Double.ToString("R")`):
+/// text no reader takes and the bytes of no string, never a panic (Phase 779,
+/// DECISIONS.md D23). This mirrors the reference `formatFiniteDouble`; the shared
+/// corpus's `metric-float-*` fixtures pin the divergence-zone values.
 pub fn format_finite_double(f: f64) -> String {
     let mut out = String::new();
     write_finite_double(f, &mut out).expect("a String accepts every write");
@@ -49,6 +51,12 @@ pub fn format_finite_double(f: f64) -> String {
 pub(crate) fn write_finite_double<W: Write + ?Sized>(f: f64, out: &mut W) -> fmt::Result {
     if f == 0.0 {
         return out.write_str("0"); // collapses -0.0 to 0 (−0.0 == 0.0 in IEEE 754)
+    }
+    if f.is_nan() {
+        return out.write_str("NaN");
+    }
+    if f.is_infinite() {
+        return out.write_str(if f > 0.0 { "Infinity" } else { "-Infinity" });
     }
 
     // Shortest round-trip digits via the scientific form `d[.ddd]e±XX`; the

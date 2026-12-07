@@ -1621,3 +1621,57 @@ when one is due.
   stated reason.
 - **Keeping the leg's own `eprintln!` and building the string there.** It would fix the write and leave a second
   place a count line is written, which D21.1 removed from every other leg.
+
+## D23 — 2026-12-07 — the spine refuses a parent id carrying `|`, a record past the last sequence number and a non-finite number at the guarded writer, and no function panics on a non-finite float or `i64::MIN`
+
+Phase 779, from a security review of the spine and its reference. Each change started from a test that failed on the
+code before it (`tests/totality.rs`); the crate's version is held (D23.6).
+
+**D23.1 — a parent id carrying `|` is refused.** A node id is `sha256Hex` of the sorted parent ids joined by `,`, then
+`|`, the actor's text, `|`, the op's text. A comma in a parent id was already refused (the reference's
+`CommaInParentId`). A `|` was not, and it moves the cut after the parents: the comma-free ids `!|{"kind":"human"` and
+`"id":"x"}` sort and join to `!|{"kind":"human","id":"x"}`, so a node of those two parents by actor `y` with op `op`
+has the id of the node of the one parent `!` by actor `x` whose op's text is `{"kind":"human","id":"y"}|op`. Every
+actor's text starts with the fixed, bar-free `{"kind":"human",` or `{"kind":"agent",`, so the actor cannot move the
+cut itself (the reference's `actor_op_splice_unambiguous` holds); only a parent id can. `append_on` (and `merge_all`
+through it) refuses such a parent as `AppendFault::PipeInParentId`, judged after the comma and before the held-parent
+test, so it is refused for what it is. A genuine parent id is a hash output (lower-case hex), so the refusal reaches
+only an id that entered unverified: a load through `Dag::from_nodes`, or a caller's string. No node id or vector
+moves; the reference refuses the same parent in the same place, by the same name.
+
+**D23.2 — the chain's last sequence number.** `append` and `walk` computed the next anchor's `seq + 1`, which panics in a
+debug build and wraps to `0` in a release build at `u64::MAX`. `try_append` is the total form, `None` at a full anchor;
+`append` keeps its signature (a tuple a host destructures) and panics there with a message rather than wrapping.
+`walk` refuses a record at `u64::MAX` as `BreakReason::SequenceExhausted` ("sequence number exhausted"), since no
+anchor follows it; the reference's sequence is narrower and has no such case, so no vector names it.
+
+**D23.3 — the guarded canonical writer.** `render_canonical` is the reference's cross-host write, unguarded as it is:
+the canonical number form quotes a non-finite number's token, so `Num(NaN)` and `Str("NaN")` share bytes (the
+reference's `render_aliases_nan`). It is unchanged, and documented so. `try_render_canonical` refuses the first
+non-finite number in document order with its path (`RenderFault::NonFiniteFloat`) and otherwise answers exactly
+`render_canonical`'s bytes; it is the twin of the reference's `Canonical.tryWrite` non-finite refusal. A Rust string
+is always well formed, so the reference's ill-formed-string refusal has nothing to read; `RenderFault` is
+`#[non_exhaustive]`, so a repeated-member case can follow without a break. The quoted sentinel of `format_number`
+is untouched: typed float slots and the invocation identity spell a non-finite float that way by design.
+
+**D23.4 — no panic on a non-finite float.** `format_finite_double` read the exponent out of `{:e}`, which has none for
+`NaN` or an infinity, and panicked. It now writes the reference's answer, `Double.ToString("R")`'s bare token: text no
+reader takes, and the bytes of no string.
+
+**D23.5 — `truncate_to_i64` reaches `i64::MIN`.** It parsed the magnitude as an `i64` and then negated, so
+`-9223372036854775808` answered `None`, contrary to its contract ("`None` past `i64`"). The magnitude is read as a
+`u64` and the sign applied with `checked_sub_unsigned`. The reference's evaluator arithmetic carries the same defect
+and was not changed here.
+
+**D23.6 — what was not done, and the version.** The review asked for a bound on a decimal's digit length. The
+arithmetic's quotient, remainder and product are quadratic in the digits, so a long operand costs time without bound;
+the reference's evaluator arithmetic, which this module twins, has the same kernel and no bound. A bound here alone
+would refuse what the reference computes, so its value is the reference's to decide first, and the port follows it.
+The crate's version is held at `0.0.7-alpha.1` by the phase's ruling although two closed enums gained a variant; the
+move D11.8 asks for is owed to the next version act, with the hosts that name the crate on a path dependency.
+
+*Rejected:*
+- **Changing `render_canonical` to write a non-finite number bare.** It would end the alias in the unguarded writer
+  and part the port from the reference's cross-host bytes; the guard is the reference's answer.
+- **Changing `append`'s signature to a `Result`.** The program and UI hosts destructure its tuple; a total form beside
+  it keeps both compiling.

@@ -518,12 +518,18 @@ pub fn of_float(f: f64) -> Option<String> {
 }
 
 /// The integer part of a decimal (truncated toward zero) as an `i64`, or `None`
-/// past `i64`.
+/// past `i64`. The magnitude is read wider than `i64` and the sign applied before
+/// the range test, so `i64::MIN`, whose magnitude no `i64` holds, is in range
+/// (Phase 779, DECISIONS.md D23).
 pub fn truncate_to_i64(a: &str) -> Option<i64> {
     let (n, d, s) = parts(a)?;
     let ip = if s >= d.len() { "0" } else { &d[..d.len() - s] };
-    let v: i64 = ip.parse().ok()?;
-    Some(if n { -v } else { v })
+    let magnitude: u64 = ip.parse().ok()?;
+    if n {
+        0i64.checked_sub_unsigned(magnitude)
+    } else {
+        i64::try_from(magnitude).ok()
+    }
 }
 
 #[cfg(test)]

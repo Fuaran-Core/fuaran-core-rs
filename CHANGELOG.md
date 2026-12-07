@@ -3,6 +3,27 @@
 Every change to the crate's public API, newest first. Each entry names the Core commit the crate certifies against
 (`core-pin.json`), and whether that Core version is released.
 
+## 0.0.7-alpha.1, version held — 2026-12-07 — breaking — totality and aliasing refusals, at Core `6973c334` (`0.44.0`, released)
+
+The pin does not move and no vector answer changes. The public API gains items and two closed enums gain a variant,
+which is breaking for a host that matches either exhaustively; the version is held at `0.0.7-alpha.1` by the phase's
+ruling (the Rust UI host and the program host name it on a path dependency, and both compile unchanged), and the move
+D11.8 asks for is owed to the next version act. DECISIONS.md D23.
+
+- `dag::AppendFault::PipeInParentId(String)` (canonical bytes `{"$type":"pipeInParentId","parentId":…}`): a write
+  naming a parent id that carries `|` is refused, after the comma's refusal and before the held-parent test. Two
+  comma-free parent ids, one holding a `|`, joined to `!|{"kind":"human","id":"x"}`, give the id of a different
+  one-parent node.
+- `chain::try_append` answers `None` at a full anchor (`seq == u64::MAX`); `chain::append` is it, and panics there
+  rather than wrapping the sequence to `0` (`# Panics`). `chain::BreakReason::SequenceExhausted`: `walk` refuses a
+  record at `u64::MAX`, after which no anchor exists, where it panicked (debug) or wrapped (release).
+- `json::try_render_canonical` and `json::RenderFault` (`#[non_exhaustive]`, one case `NonFiniteFloat { path, token }`):
+  the guarded canonical writer, refusing a non-finite number at its path. `render_canonical` is unchanged and
+  documented as the unguarded write that spells `Num(NaN)` with the bytes of `Str("NaN")`.
+- `number::format_finite_double` writes a non-finite input as the bare round-trip token (`NaN`, `Infinity`,
+  `-Infinity`) where it panicked.
+- `decimal::truncate_to_i64("-9223372036854775808")` answers `Some(i64::MIN)` where it answered `None`.
+
 ## 0.0.7-alpha.1, unchanged — 2026-11-19 — the query declaration leg writes its count line once, at Core `6973c334` (`0.44.0`, released)
 
 The tests and the records change; the public API does not, and no answer or count does. The version stays

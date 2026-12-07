@@ -945,6 +945,11 @@ pub fn render_array(items: &[String]) -> String {
 /// A value's canonical bytes: names sorted ordinally, the canonical number form,
 /// the canonical escapes. For a canonical input, `render_canonical(&parse(x)?) == x`.
 ///
+/// UNGUARDED, as the reference's cross-host write is: the canonical number form
+/// spells a non-finite number as the QUOTED token, so `Num(NaN)` writes the bytes
+/// of `Str("NaN")` (the reference's `render_aliases_nan`). Bytes that are hashed
+/// or compared come from [`try_render_canonical`], which refuses that number.
+///
 /// Written into one buffer without recursion, as the reader reads: the containers
 /// open around the value being written are an explicit stack, so writing a value
 /// back uses the same native stack at every depth.
@@ -1010,6 +1015,63 @@ pub fn render_canonical(v: &JVal) -> String {
             }
         }
     }
+}
+
+/// Why [`try_render_canonical`] wrote nothing: the first value with no canonical
+/// bytes of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenderFault {
+    /// A `NaN` or infinite number, at `path` (members in authored order, the
+    /// first in document order), and the token the canonical form would have
+    /// quoted for it — the bytes of the STRING of those characters.
+    NonFiniteFloat { path: Vec<PathSeg>, token: String },
+}
+
+/// [`render_canonical`], GUARDED (Phase 779, DECISIONS.md D23): the canonical
+/// bytes of `v`, or the first non-finite number in it, refused with its path, so
+/// no two values share the bytes this answers. Over a value holding none it is
+/// exactly `Ok(render_canonical(v))`, at any nesting depth. The twin of the
+/// reference's `Canonical.tryWrite`'s non-finite refusal; a Rust string is always
+/// well formed, so the reference's ill-formed-string refusal has nothing to read.
+pub fn try_render_canonical(v: &JVal) -> Result<String, RenderFault> {
+    // Depth first in document order, on an explicit stack: each entry is a value
+    // and the path segment it stands at, below its parent's.
+    let mut pending: Vec<(&JVal, usize, Option<PathSeg>)> = vec![(v, 0, None)];
+    let mut path: Vec<PathSeg> = Vec::new();
+    while let Some((value, depth, seg)) = pending.pop() {
+        path.truncate(depth.saturating_sub(1));
+        if let Some(seg) = seg {
+            path.push(seg);
+        }
+        match value {
+            JVal::Num(n) if !n.is_finite() => {
+                let token = if n.is_nan() {
+                    "NaN"
+                } else if *n > 0.0 {
+                    "Infinity"
+                } else {
+                    "-Infinity"
+                };
+                return Err(RenderFault::NonFiniteFloat {
+                    path,
+                    token: token.to_string(),
+                });
+            }
+            JVal::Arr(items) => {
+                for (i, item) in items.iter().enumerate().rev() {
+                    pending.push((item, depth + 1, Some(PathSeg::Index(i))));
+                }
+            }
+            JVal::Obj(fields) => {
+                for (name, item) in fields.iter().rev() {
+                    pending.push((item, depth + 1, Some(PathSeg::Key(name.clone()))));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(render_canonical(v))
 }
 
 /// The reader, run over a value model a bounded model checker can afford. Built

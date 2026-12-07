@@ -64,6 +64,10 @@ pub enum AppendFault {
     EmptyParentId,
     /// A parent carries the `,` the id's pre-image joins parents with.
     CommaInParentId(String),
+    /// A parent carries the `|` the id's pre-image closes the parents with: the
+    /// cut after the parents moves, and two node descriptions share one id
+    /// (Phase 779, DECISIONS.md D23).
+    PipeInParentId(String),
     /// A parent the DAG does not hold.
     UnknownParent(String),
     /// The id is held by a node of different content.
@@ -79,6 +83,10 @@ impl AppendFault {
             AppendFault::EmptyParentId => "{\"$type\":\"emptyParentId\"}".to_string(),
             AppendFault::CommaInParentId(p) => format!(
                 "{{\"$type\":\"commaInParentId\",\"parentId\":{}}}",
+                escape_string(p)
+            ),
+            AppendFault::PipeInParentId(p) => format!(
+                "{{\"$type\":\"pipeInParentId\",\"parentId\":{}}}",
                 escape_string(p)
             ),
             AppendFault::UnknownParent(p) => format!(
@@ -184,7 +192,8 @@ impl<Op: DagOp> Dag<Op> {
 
     /// Append `op` as a child of every id in `parents` (`[]` is a genesis node).
     /// The parents are judged in the order given, the first refusal returned:
-    /// `""`, then a comma-bearing id, then an id the DAG does not hold. They are
+    /// `""`, then a comma-bearing id, then a bar-bearing one, then an id the DAG
+    /// does not hold. They are
     /// stored as given; the id sorts them, so their order changes no id. A write
     /// identical to a held node records nothing and answers that node's id.
     pub fn append_on(
@@ -199,6 +208,9 @@ impl<Op: DagOp> Dag<Op> {
             }
             if p.contains(',') {
                 return Err(AppendFault::CommaInParentId(p.clone()));
+            }
+            if p.contains('|') {
+                return Err(AppendFault::PipeInParentId(p.clone()));
             }
             if !self.nodes.contains_key(p) {
                 return Err(AppendFault::UnknownParent(p.clone()));
