@@ -1,7 +1,7 @@
 //! The content address: `sha256:` and the lower-case hex SHA-256 of a value's
 //! canonical bytes — the digest convention every Core vector and record uses.
 
-use crate::json::{JVal, parse, render_canonical};
+use crate::json::{JVal, parse, render_canonical, try_render_canonical};
 use crate::prelude::*;
 use crate::sha256::sha256_hex;
 
@@ -25,12 +25,12 @@ pub fn of_bytes(canonical: &str) -> String {
     out
 }
 
-/// The address of a value: the digest of its canonical bytes.
+/// The address of a value: the digest of its canonical bytes, which the guarded
+/// writer answers or refuses (its only refusal is a non-finite number).
 pub fn of_value(v: &JVal) -> Result<String, AddressFault> {
-    if !finite(v) {
-        return Err(AddressFault::NonFinite);
-    }
-    Ok(of_bytes(&render_canonical(v)))
+    try_render_canonical(v)
+        .map(|bytes| of_bytes(&bytes))
+        .map_err(|_| AddressFault::NonFinite)
 }
 
 /// The address of a text that must already be canonical: refused when it is not,
@@ -40,15 +40,6 @@ pub fn of_canonical_text(text: &str) -> Result<String, AddressFault> {
     match parse(text) {
         Ok(v) if render_canonical(&v) == text => Ok(of_bytes(text)),
         _ => Err(AddressFault::NotCanonical),
-    }
-}
-
-fn finite(v: &JVal) -> bool {
-    match v {
-        JVal::Num(n) => n.is_finite(),
-        JVal::Arr(items) => items.iter().all(finite),
-        JVal::Obj(members) => members.iter().all(|(_, v)| finite(v)),
-        _ => true,
     }
 }
 
