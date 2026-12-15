@@ -1,0 +1,14 @@
+{
+  "kind": "gateReads",
+  "landingAnnouncements": false,
+  "_": "Public Rust Core spine (fuaran-core-rs). Landing announcements stay on the private workspace channel. verify.ps1 -> run.ps1 checks cargo fmt/clippy/build/test, embedded no_std target, rust-version floor, and core-pin.json; prose markdown docs (README.md, DECISIONS.md, CHANGELOG.md) are gate-inert.",
+  "reads": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "*.rs",
+    "**/*.rs",
+    "core-pin.json",
+    "verification/**"
+  ],
+  "notRead": []
+}
