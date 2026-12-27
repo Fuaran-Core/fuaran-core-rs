@@ -1675,3 +1675,45 @@ move D11.8 asks for is owed to the next version act, with the hosts that name th
   and part the port from the reference's cross-host bytes; the guard is the reference's answer.
 - **Changing `append`'s signature to a `Result`.** The program and UI hosts destructure its tuple; a total form beside
   it keeps both compiling.
+
+## D24 — 2026-12-27 — of two shortest digit strings equally near a float, the canonical one ends in the even digit, decided in integers
+
+Phase 3277. The number form's documentation said that the shortest decimal that reads back to a float is unique, so
+that every correct shortest algorithm agrees. It is not unique: two strings of the shortest length may read back, and
+the nearer one is taken; where the float is exactly halfway between them, neither length nor distance decides.
+
+**D24.1 — the rule is the reference's.** Its layout is .NET's `Double.ToString("R")`, whose digit generation rounds to
+the even digit when the remainder is exactly one half. Run on the ties of D24.2, it wrote the even digit on every one.
+`core`'s `{:e}` wrote the upper string on every one, and documents neither.
+
+**D24.2 — which floats tie.** Let the shortest string have `j` decimals and the float's spacing be `2^E`.
+
+- Halfway means `2 * f * 10^j` is an odd integer, so `f = n / 2^(j+1)` with `n` odd. For `j < 1` that
+  is an odd multiple of `10^-j / 2`, which is finer than a spacing wide enough to hold both strings, so no float is
+  one. So no integer ties.
+- Both strings read back when `10^-j < 2^E`. In units of `10^-j`, `f` is `n * 5^j / 2`, and `5^j` is 5 modulo 20, so
+  `f` ends in 2.5 or in 7.5. The nearest string with one digit fewer is then 2.5 units away, and does not read back
+  when `2^E < 5 * 10^-j`. Hence the two strings end in 2 and 3, or in 7 and 8, never carry, and the even one is the
+  lower or the upper in equal shares.
+- Those bounds hold for `j` from 1 to 24 and magnitudes below `2^51`, and count exactly 2^53 finite doubles, both signs
+  included. In half of them the upper string is odd, so 2^52 texts moved, one finite double in 4,094.
+- A power of two has floats twice as close below it. Two of them have a halfway shortest string: for `2^-25` both
+  strings read back and the even one is written, and for `2^-24` the lower string names another float, so
+  `5.960464477539063E-08` stays. The reference writes both so.
+
+**D24.3 — decided in integers.** The digit `{:e}` wrote is replaced by its even neighbour when
+`n * 5^j == 2 * digits ± 1`, in a `u128`, and `n` and the exponent are read from the float's bits. No float operation
+is used and nothing is allocated (D12). Both neighbours are handled, so the form does not rest on which one a later
+toolchain writes.
+
+**D24.4 — what moves.** The bytes of a canonical document, and any digest or identity made from them, for those floats
+alone. `CHANGELOG.md` names them. The reader is not affected: it holds only an integer token to its canonical text, and
+no integer ties. The version stays (D11.8: no public item changed).
+
+**D24.5 — how it was checked.** 5,720,887 floats were written here and by the released reference: random bits, 1.6
+million ties over every `j` and `E`, short decimals, integers past 2^53, and the 40 neighbours on each side of every
+power of two and of ten. No text differs; before the change 805,408 did.
+
+*Rejected:*
+- **Comparing the two strings' distances in floats.** The halves are exact only in more than 53 bits.
+- **A shortest-digits algorithm of the crate's own.** It would replace a well-tested one to settle one digit.

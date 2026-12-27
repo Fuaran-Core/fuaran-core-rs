@@ -3,6 +3,23 @@
 Every change to the crate's public API, newest first. Each entry names the Core commit the crate certifies against
 (`core-pin.json`), and whether that Core version is released.
 
+## 0.0.7-alpha.1, unchanged — 2026-12-27 — breaking in bytes — a float halfway between two shortest texts is written with the even digit, at Core `6973c334` (`0.44.0`, released)
+
+No public item changes, so the version stays `0.0.7-alpha.1` (D11.8), and no vector answer moves. The canonical text of
+some floats does move. DECISIONS.md D24.
+
+- `number::format_finite_double` and `number::format_number` write a finite double that lies exactly halfway between two
+  shortest digit strings with the even last digit, as the reference does: `1065093477613301.25` is
+  `1065093477613301.2`, where it was `1065093477613301.3`. They wrote the upper string on every such tie.
+- **Which floats:** exactly 2^52 finite doubles, one in 4,094, change their last digit (from 3 to 2, always). Each has a
+  magnitude below 2^51 and is an odd multiple of a power of two from 2^-2 to 2^-25. No integer is one, and no float that
+  a decimal of 15 digits or fewer reads to. The text read back is the same float as before.
+- **What is made from that text moves with it, for those floats:** the bytes of `json::render_canonical` and
+  `json::try_render_canonical`, and so any address, digest, chain link or signature over them; `Cell::token` and the
+  keys made from it; the identity of a capability invocation or a read that carries such a number; and
+  `decimal::of_float`. A digest stored for such a value by an earlier build does not match one computed now. It now
+  matches the reference's.
+
 ## 0.0.7-alpha.1, version held — 2026-12-07 — breaking — totality and aliasing refusals, at Core `6973c334` (`0.44.0`, released)
 
 The pin does not move and no vector answer changes. The public API gains items and two closed enums gain a variant,

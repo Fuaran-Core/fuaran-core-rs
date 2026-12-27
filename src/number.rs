@@ -23,10 +23,11 @@ pub fn format_number(n: f64) -> String {
 /// Renders a finite `f64` in the canonical Fuaran wire form, matching
 /// `.NET Double.ToString("R", InvariantCulture)`:
 ///
-/// - shortest round-trip significant digits (Rust's shortest float formatting
-///   shares the .NET / V8 / CPython / Go digit sequence — the shortest decimal that
-///   round-trips to a given `f64` is unique, so every correct shortest algorithm
-///   agrees);
+/// - the shortest significant digits that round-trip, and of those the nearest to
+///   `f`. That settles all but 2^53 finite doubles, which lie exactly halfway
+///   between two such digit strings: there the string whose last digit is even is
+///   the canonical one, as .NET, V8, CPython and Go write it, and Rust's own
+///   formatting writes the upper one (DECISIONS.md D24);
 /// - fixed-point layout iff the leading-digit exponent is in `[-4, 16]`;
 /// - otherwise scientific with an uppercase `E`, an always-present exponent sign,
 ///   and a ≥2-digit zero-padded exponent;
@@ -64,14 +65,15 @@ pub(crate) fn write_finite_double<W: Write + ?Sized>(f: f64, out: &mut W) -> fmt
     let mut buf = StackText::<32>::new();
     write!(buf, "{f:e}")?;
     let s = buf.as_str();
-
-    let (neg, s) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s),
-    };
     let e_idx = s.find('e').expect("{:e} always emits an 'e'");
-    let mantissa = &s[..e_idx];
     let exp: i32 = s[e_idx + 1..].parse().expect("{:e} exponent is an integer");
+    buf.bytes[e_idx - 1] = even_on_a_tie(f, &buf.bytes[..e_idx], exp);
+
+    let mantissa = &buf.as_str()[..e_idx];
+    let (neg, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, mantissa),
+    };
 
     let (int_part, frac_part) = match mantissa.find('.') {
         Some(dot) => (&mantissa[..dot], &mantissa[dot + 1..]),
@@ -88,6 +90,53 @@ pub(crate) fn write_finite_double<W: Write + ?Sized>(f: f64, out: &mut W) -> fmt
     } else {
         scientific(&digits, exp, out)
     }
+}
+
+/// The last digit the canonical form writes, where `mantissa` is a shortest
+/// `[-]d[.ddd]` of a finite, non-zero `f` whose first digit has place value `10^exp`:
+/// the even one where `f` is exactly halfway between that string and its neighbour,
+/// and the digit as it stands everywhere else. Decided in integers.
+///
+/// A tie has 1 to 24 decimals, and `f` counted in units of its last digit ends in
+/// exactly 2.5 or 7.5 (DECISIONS.md D24). So the two strings end in 2 and 3, or in 7
+/// and 8, and differ in that digit alone.
+fn even_on_a_tie(f: f64, mantissa: &[u8], exp: i32) -> u8 {
+    let last = mantissa[mantissa.len() - 1];
+    if last != b'3' && last != b'7' {
+        return last;
+    }
+    let (mut digits, mut count) = (0u64, 0);
+    for b in mantissa.iter().filter(|b| b.is_ascii_digit()) {
+        digits = digits * 10 + u64::from(b - b'0');
+        count += 1;
+    }
+    let decimals = count - 1 - exp;
+    if !(1..=24).contains(&decimals) {
+        return last;
+    }
+
+    // |f| = odd * 2^exp2.
+    let bits = f.to_bits();
+    let fraction = bits & ((1 << 52) - 1);
+    let (significand, exp2) = match (bits >> 52) & 0x7ff {
+        0 => (fraction, -1074),
+        biased => (fraction | (1 << 52), biased as i32 - 1075),
+    };
+    let twos = significand.trailing_zeros();
+    let (odd, exp2) = (significand >> twos, exp2 + twos as i32);
+
+    // Halfway: 2 * |f| * 10^decimals is odd * 5^decimals, the odd number between the
+    // doubles of the two digit strings.
+    let fives = 5u64.pow(decimals as u32);
+    let (even, halfway) = match last {
+        b'3' => (b'2', 2 * digits - 1),
+        _ => (b'8', 2 * digits + 1),
+    };
+    let tie = exp2 == -(decimals + 1) && u128::from(odd) * u128::from(fives) == u128::from(halfway);
+    // The floats just below a power of two are twice as close, so the lower string may
+    // name one of them: of the ties, only 2^-24 is such a float.
+    let round_trips = odd > 1 || fives > 1 << 54;
+    if tie && round_trips { even } else { last }
 }
 
 /// The significant digits, held as the two runs `{:e}` writes them in.
@@ -183,7 +232,7 @@ impl<const N: usize> Write for StackText<N> {
 
 #[cfg(test)]
 mod tests {
-    use super::format_finite_double;
+    use super::{even_on_a_tie, format_finite_double};
 
     /// Pins the canonical number form against the corpus divergence-zone values
     /// (the `metric-float-*` fixtures) plus a spread of fixed-point / scientific
@@ -216,5 +265,55 @@ mod tests {
                 "format_finite_double({input})"
             );
         }
+    }
+
+    /// Phase 3277: a float exactly halfway between two shortest digit strings is
+    /// written with the even last digit, as the reference writes it.
+    #[test]
+    fn a_tie_is_written_with_the_even_last_digit() {
+        let cases: &[(f64, &str)] = &[
+            (1065093477613301.25, "1065093477613301.2"),
+            (-1065093477613301.25, "-1065093477613301.2"),
+            (1065093477613301.75, "1065093477613301.8"),
+            (3297602.24072265625, "3297602.2407226562"),
+            // The tie with the most decimals, and the one that must not move: the
+            // lower string of 2^-24 reads back as the float below it.
+            (1.0 / 33554432.0, "2.9802322387695312E-08"),
+            (1.0 / 16777216.0, "5.960464477539063E-08"),
+            // Beside a tie, or a last 3 or 7 that is none.
+            (0.3, "0.3"),
+            (1125899906842625.3, "1125899906842625.2"),
+            (1065093477613301.4, "1065093477613301.4"),
+            (1.7, "1.7"),
+        ];
+        for &(input, want) in cases {
+            let got = format_finite_double(input);
+            assert_eq!(got, want, "format_finite_double({input:?})");
+            assert_eq!(got.parse(), Ok(input), "{want} reads back");
+        }
+    }
+
+    /// The rule itself, from either neighbour, so it does not rest on which of the two
+    /// this toolchain's formatting writes.
+    #[test]
+    fn a_tie_is_settled_from_either_neighbour() {
+        let (quarter, three_quarters) = (1065093477613301.25, 1065093477613301.75);
+        assert_eq!(even_on_a_tie(quarter, b"1.0650934776133013", 15), b'2');
+        assert_eq!(even_on_a_tie(quarter, b"1.0650934776133012", 15), b'2');
+        assert_eq!(
+            even_on_a_tie(three_quarters, b"1.0650934776133017", 15),
+            b'8'
+        );
+        assert_eq!(
+            even_on_a_tie(three_quarters, b"1.0650934776133018", 15),
+            b'8'
+        );
+        assert_eq!(even_on_a_tie(-quarter, b"-1.0650934776133013", 15), b'2');
+        // Beside a tie, not on one.
+        assert_eq!(
+            even_on_a_tie(1065093477613301.375, b"1.0650934776133013", 15),
+            b'3'
+        );
+        assert_eq!(even_on_a_tie(5e-324, b"3", -324), b'3');
     }
 }
