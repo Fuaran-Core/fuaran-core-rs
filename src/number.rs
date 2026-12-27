@@ -231,6 +231,8 @@ impl<const N: usize> Write for StackText<N> {
 }
 
 #[cfg(test)]
+// The exact value of a float is what makes it a tie, so it is written out.
+#[allow(clippy::excessive_precision)]
 mod tests {
     use super::{even_on_a_tie, format_finite_double};
 
