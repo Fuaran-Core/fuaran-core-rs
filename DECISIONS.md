@@ -1739,3 +1739,38 @@ id. `tests/totality.rs` pins what the public walk answers for a cycle: a content
 
 *Rejected:* a public hash parameter on `node_id` and `first_break`. Nothing in the crate or its consumers addresses a
 node by another hash, and a test is not a reason to publish one.
+
+## D26 — 2026-12-31 — a decimal holds at most 4,096 digits: `decimal::MAX_DIGITS`, the reference's own number, for an operand and for an answer
+
+Phase 827. A decimal's digits were bounded nowhere, and `mul`, `rem` and `divide` cost the square of them. Measured in
+release: a product of two operands of n digits takes 0.75 ms at 1,000 digits, 13 ms at 4,096, 81 ms at 10,000 and 8.1 s
+at 100,000; the dearest quotient at `MAX_SCALE` takes 14 ms, 212 ms and 1.2 s, and was not run at 100,000. A length past
+65,535 also PANICKED: `compare` and every addition padded one operand to the other's length through a formatting width,
+which `core` holds in sixteen bits. The reference rules the limit for every host (its D328); this is the twin.
+
+**D26.1 — the limit and what it counts.** `MAX_DIGITS` is 4,096, counted over the canonical text. The sign, the point and
+the zeros the canonical form does not write are free, and the lone `0` of an integer part is a digit.
+
+**D26.2 — the refusal.** A text past the limit is not a decimal, so every function answers `None` for it as for text
+outside the grammar, before it computes with a digit. An exact answer past it is `None` too, from `add`, `sub`, `mul`
+and `divide`; a negation, a magnitude, a remainder and a rounding are never longer than what they came from.
+`is_past_digit_limit` tells the two refusals of a text apart. In a column the same text is the refusal text that is not
+decimal already met (`MalformedShape` from the codec and from `validate`, `CellOutsideType` from an aggregate), in a
+message that names the limit and does not repeat the digits.
+
+**D26.3 — a `Sum` is judged once, as its answer.** The total so far is not held to the limit, so the order of the rows
+never decides whether a sum is refused; a total past it is `AggregateOverflow`. The fold used to keep the total it had
+where an addition answered `None`. No text the walk admits reached that arm, and it is gone, because with a limit one
+would have, and a row would have been dropped in silence.
+
+**D26.4 — held by this suite until the pin moves.** The reference's new `decimal-laws` vectors name the refusal
+`pastDigitLimit`. The pin stands at Core `0.44.0`, whose file has none, so `tests/totality.rs` holds the limit, one digit
+past it, and each of those vectors' cases. The change that moves the pin to `0.50.0` or later certifies them.
+
+**D26.5 — the version is held**, as D23.6 and D25 hold it. Two public items are added; what breaks is behaviour, for a
+decimal past the limit.
+
+*Rejected:*
+- **An error type in place of `None`.** It would break every caller of this module to say what
+  `is_past_digit_limit` says to the caller that asks.
+- **A faster multiplication.** It moves the length at which the cost matters and bounds nothing.

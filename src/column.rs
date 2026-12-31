@@ -384,7 +384,8 @@ pub fn compare_float(a: f64, b: f64) -> Ordering {
 
 impl Cell {
     /// A `Decimal` cell of the canonical form of `text`, or `None` where it is not
-    /// decimal text (`Cell.decimal`).
+    /// decimal text or has more than [`decimal::MAX_DIGITS`] digits
+    /// (`Cell.decimal`).
     pub fn decimal(text: &str) -> Option<Cell> {
         decimal::try_canonical(text).map(Cell::Decimal)
     }
@@ -621,6 +622,19 @@ fn shape(name: &str, what: &str) -> ColumnError {
 
 const DECIMAL_TEXT: &str = "a decimal value must be decimal text — an optional '-', digits, and an optional '.' followed by digits, with no exponent, sign '+', separator or white space";
 
+/// The refusal of a decimal text: `form`, the form it does not have, or the
+/// digit limit it is past (Phase 827).
+fn not_decimal(form: &str, text: &str) -> String {
+    if decimal::is_past_digit_limit(text) {
+        format!(
+            "a decimal value holds at most {} digits",
+            decimal::MAX_DIGITS
+        )
+    } else {
+        form.to_string()
+    }
+}
+
 /// Is `f` a whole number (`f = floor f`, without `std`'s `floor`)? Every double
 /// of magnitude 2^52 or more is whole.
 fn is_whole(f: f64) -> bool {
@@ -767,7 +781,7 @@ impl ColumnType {
             }
             (ColumnType::Decimal, Value::Str(s)) => decimal::try_canonical(s)
                 .map(Elem::Decimal)
-                .ok_or_else(|| shape(name, DECIMAL_TEXT)),
+                .ok_or_else(|| shape(name, &not_decimal(DECIMAL_TEXT, s))),
             _ => Err(mismatch()),
         }
     }
@@ -877,7 +891,10 @@ impl Elem {
             }
             (Elem::Decimal(s), _) if !decimal::is_canonical(s) => Some(shape(
                 name,
-                "a decimal cell must carry canonical decimal text — an optional '-', integer digits with no leading zero, and a '.' with fraction digits only where the fraction is non-zero, with no trailing zero (build the cell with Cell.decimal)",
+                &not_decimal(
+                    "a decimal cell must carry canonical decimal text — an optional '-', integer digits with no leading zero, and a '.' with fraction digits only where the fraction is non-zero, with no trailing zero (build the cell with Cell.decimal)",
+                    s,
+                ),
             )),
             _ => None,
         }
@@ -1711,8 +1728,8 @@ impl Column {
     }
 
     /// The decimal admission walk: each present text canonicalised and handed to
-    /// `step` with its row; the first text that is not decimal stops it as the
-    /// named `CellOutsideType`.
+    /// `step` with its row; the first text that is not decimal, or is past the
+    /// digit limit, stops it as the named `CellOutsideType`.
     fn walk_decimals(&self, mut step: impl FnMut(usize, String)) -> Option<AggregateError> {
         for i in self.present_rows() {
             let text = match &self.values[i] {
@@ -1725,7 +1742,15 @@ impl Column {
                     return Some(AggregateError::CellOutsideType {
                         column: self.name.clone(),
                         col_type: self.ty,
-                        cell: format!("decimal text '{text}' (not decimal)"),
+                        cell: if decimal::is_past_digit_limit(text) {
+                            // Named by its row, not repeated: it can be of any length.
+                            format!(
+                                "a decimal past the limit of {} digits at row {i}",
+                                decimal::MAX_DIGITS
+                            )
+                        } else {
+                            format!("decimal text '{text}' (not decimal)")
+                        },
                     });
                 }
             }
@@ -1790,16 +1815,27 @@ impl Column {
                 })
             }
             AggFn::Sum => {
-                // EXACT — never through a float.
+                // EXACT — never through a float — and held to the digit limit once,
+                // as the answer (Phase 827). A row the walk hands over is a decimal
+                // and the total one it built, so no step is refused.
                 let mut total: Option<String> = None;
                 let refusal = self.walk_decimals(|_, text| {
-                    total = Some(match total.take() {
-                        None => text,
-                        Some(t) => decimal::add(&t, &text).unwrap_or(t),
-                    })
+                    total = match total.take() {
+                        None => Some(text),
+                        Some(t) => decimal::add_to_total(&t, &text),
+                    }
                 });
-                answer(refusal, &|| {
-                    Ok(total.clone().map_or(Cell::Null, Cell::Decimal))
+                answer(refusal, &|| match &total {
+                    None => Ok(Cell::Null),
+                    Some(t) => decimal::judged(t.clone())
+                        .map(Cell::Decimal)
+                        .ok_or_else(|| {
+                            AggregateError::AggregateOverflow(format!(
+                                "sum overflowed decimal: {} digits, past the limit of {}",
+                                decimal::digit_count(t),
+                                decimal::MAX_DIGITS
+                            ))
+                        }),
                 })
             }
             AggFn::Mean | AggFn::StdDev | AggFn::Median => {

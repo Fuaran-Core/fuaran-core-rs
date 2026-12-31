@@ -3,6 +3,21 @@
 Every change to the crate's public API, newest first. Each entry names the Core commit the crate certifies against
 (`core-pin.json`), and whether that Core version is released.
 
+## 0.0.7-alpha.1, version held — 2026-12-31 — breaking — a decimal holds at most 4,096 digits, at Core `6973c334` (`0.44.0`, released)
+
+The pin does not move and no vector answer changes. A decimal of more than 4,096 digits, which was computed with, is
+refused; the version is held as at D23.6. DECISIONS.md D26.
+
+- `decimal::MAX_DIGITS`, 4,096: the digits of the canonical text. The sign, the point and the zeros the canonical form
+  does not write are free, and the lone `0` of `0.5` is a digit.
+- Every function of `decimal` answers `None` (`is_canonical` and `is_zero` answer `false`) for a text past the limit, as
+  for text that is not decimal, and `add`, `sub`, `mul` and `divide` answer `None` where the exact answer is past it.
+  `decimal::is_past_digit_limit` tells a text past the limit from one that is not decimal.
+- A column refuses such a cell as it refuses text that is not decimal, naming the limit. A decimal `Sum` past the limit
+  is `AggregateOverflow`; the total is judged once, so the order of the rows does not matter.
+- A decimal longer than 65,535 digits no longer panics in `compare`, `add`, `sub`, `Cell::compare` or a decimal `Sum`.
+- **A host that folds `add` itself** must not keep its total where `add` answers `None`: that drops the row.
+
 ## 0.0.7-alpha.1, version held — 2026-12-31 — breaking — a DAG whose nodes do not all drain is a break, at Core `6973c334` (`0.44.0`, released)
 
 The pin does not move and no vector answer changes. A closed enum gains a variant, which is breaking for a host that
