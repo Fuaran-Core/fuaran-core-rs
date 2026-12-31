@@ -1717,3 +1717,25 @@ power of two and of ten. No text differs; before the change 805,408 did.
 *Rejected:*
 - **Comparing the two strings' distances in floats.** The halves are exact only in more than 53 bits.
 - **A shortest-digits algorithm of the crate's own.** It would replace a well-tested one to settle one digit.
+
+## D25 — 2026-12-31 — a DAG whose nodes do not all drain is a break: `DagBreakReason::Cyclic`, the reference's case, spelling and order
+
+Phase 824. `Dag::first_break` recomputed every node's id and looked every parent up, the undrained nodes included, and
+answered `None` when both held. So whether a cycle was refused rested on the hash alone. The reference makes the drain
+a check of its own (its D324), because under its 32-bit default hash a node that is its own parent is found in under a
+second; this is the twin.
+
+**D25.1 — the same answer.** The case is `Cyclic`, spelled `cyclic history`. `expected` is empty, and `got` is the named
+node's first parent, in the order stored, that does not drain either. It is judged after both checks of every node, so
+a DAG that broke before names the same node for the same reason.
+
+**D25.2 — which node.** Nothing on or below a cycle has a place in the drain's order, so the node named is the smallest
+id left, by UTF-16 code unit, which `drain` already answers first. It may lie below the cycle rather than on it.
+
+**D25.3 — how it is tested.** This crate addresses nodes by SHA-256, under which nobody can compute a cycle whose ids
+recompute, so no public call reaches the case. `first_break` is one call of a private walk that takes the hash, and
+`src/dag.rs`'s tests run that walk under `hash::fnv1a` over the two cyclic stores the reference's suite holds, id for
+id. `tests/totality.rs` pins what the public walk answers for a cycle: a content-id mismatch.
+
+*Rejected:* a public hash parameter on `node_id` and `first_break`. Nothing in the crate or its consumers addresses a
+node by another hash, and a test is not a reason to publish one.

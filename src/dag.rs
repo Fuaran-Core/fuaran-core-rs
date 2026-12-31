@@ -45,8 +45,8 @@ pub struct DagNode<Op> {
     pub op: Op,
 }
 
-/// The content id of a node of `parents`, `actor` and an op of canonical text `op`.
-pub fn node_id(parents: &[String], actor: &Actor, op: &str) -> String {
+/// The text a node's id is the hash of.
+fn id_preimage(parents: &[String], actor: &Actor, op: &str) -> String {
     let mut sorted: Vec<&str> = parents.iter().map(String::as_str).collect();
     sorted.sort_by(|a, b| ordinal_cmp(a, b));
     let mut preimage = sorted.join(",");
@@ -54,7 +54,12 @@ pub fn node_id(parents: &[String], actor: &Actor, op: &str) -> String {
     preimage.push_str(&encode_actor(actor));
     preimage.push('|');
     preimage.push_str(op);
-    sha256_hex(&preimage)
+    preimage
+}
+
+/// The content id of a node of `parents`, `actor` and an op of canonical text `op`.
+pub fn node_id(parents: &[String], actor: &Actor, op: &str) -> String {
+    sha256_hex(&id_preimage(parents, actor, op))
 }
 
 /// Why a write was refused; nothing is added.
@@ -129,6 +134,9 @@ pub enum ReplayAllFault<R> {
 pub enum DagBreakReason {
     ContentIdMismatch,
     MissingParent,
+    /// The node never drains: it lies on a cycle of parents, or below one
+    /// (Phase 824, DECISIONS.md D25).
+    Cyclic,
 }
 
 impl DagBreakReason {
@@ -137,12 +145,14 @@ impl DagBreakReason {
         match self {
             DagBreakReason::ContentIdMismatch => "content-id mismatch (tampered node)",
             DagBreakReason::MissingParent => "missing parent",
+            DagBreakReason::Cyclic => "cyclic history",
         }
     }
 }
 
 /// The first integrity fault: the node, the reason, and the expected and found
-/// values (the recomputed id and the stored one; `""` and the absent parent).
+/// values (the recomputed id and the stored one; `""` and the absent parent; `""`
+/// and the first parent that never drains either).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DagBreak {
     pub node: String,
@@ -462,12 +472,21 @@ impl<Op: DagOp> Dag<Op> {
 
     /// The first integrity fault, walking the drain order then any node on or
     /// below a cycle in id order: a node whose id is not its content hash, then a
-    /// parent the DAG does not hold. `None` for an intact DAG.
+    /// parent the DAG does not hold. Only when no node fails either, a cycle: the
+    /// first node on or below one in that id order (UTF-16 ordinal), which may lie
+    /// below the cycle rather than on it. `None` for an intact DAG.
     pub fn first_break(&self) -> Option<DagBreak> {
+        self.first_break_under(sha256_hex)
+    }
+
+    /// [`Dag::first_break`] with the ids recomputed by `hash`, so the cycle check
+    /// can be run over a DAG whose ids recompute round a cycle: nobody can compute
+    /// one under SHA-256.
+    fn first_break_under(&self, hash: impl Fn(&str) -> String) -> Option<DagBreak> {
         let (placed, unplaced) = self.drain(|_| true);
-        placed.iter().chain(unplaced.iter()).find_map(|id| {
+        let own = placed.iter().chain(unplaced.iter()).find_map(|id| {
             let n = &self.nodes[id];
-            let h = node_id(&n.parents, &n.actor, &n.op.canonical());
+            let h = hash(&id_preimage(&n.parents, &n.actor, &n.op.canonical()));
             if *id != h {
                 return Some(DagBreak {
                     node: id.clone(),
@@ -485,6 +504,20 @@ impl<Op: DagOp> Dag<Op> {
                     expected: String::new(),
                     got: missing.clone(),
                 })
+        });
+        own.or_else(|| {
+            let id = unplaced.first()?;
+            let got = self.nodes[id]
+                .parents
+                .iter()
+                .find(|p| unplaced.contains(p))
+                .expect("an undrained node has an undrained parent");
+            Some(DagBreak {
+                node: id.clone(),
+                reason: DagBreakReason::Cyclic,
+                expected: String::new(),
+                got: got.clone(),
+            })
         })
     }
 }
@@ -509,12 +542,95 @@ fn sorted(ids: &[String]) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hash::fnv1a;
 
     #[test]
     fn a_collision_names_the_node_as_the_reference_does() {
         assert_eq!(
             AppendFault::ContentIdCollision("n1".into()).encode(),
             "{\"$type\":\"contentIdCollision\",\"nodeId\":\"n1\"}"
+        );
+    }
+
+    // ─── a cycle whose ids recompute (Phase 824) ────────────────────────────
+
+    // Recomputed under `fnv1a`, the reference's `OpStream.defaultHash`: 32 bits, so
+    // such a cycle is found in under a second.
+
+    fn node(id: &str, parents: &[&str], n: i64) -> DagNode<String> {
+        DagNode {
+            id: id.to_string(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            actor: Actor::Human { id: "x".into() },
+            op: format!("{{\"kind\":\"inc\",\"n\":{n}}}"),
+        }
+    }
+
+    fn broken(node: &str, reason: DagBreakReason, expected: &str, got: &str) -> Option<DagBreak> {
+        Some(DagBreak {
+            node: node.to_string(),
+            reason,
+            expected: expected.to_string(),
+            got: got.to_string(),
+        })
+    }
+
+    /// The two stores the reference's `DagTests` holds: a node that is its own
+    /// parent, and a two-node cycle with a child, `2810c670`, that is on no cycle
+    /// and has the smallest id.
+    fn self_parented() -> Vec<DagNode<String>> {
+        vec![node("f2011e42", &["f2011e42"], 903_751_366)]
+    }
+
+    fn pair_and_child() -> Vec<DagNode<String>> {
+        vec![
+            node("edfd465f", &["5f847765"], 359_068_449),
+            node("5f847765", &["edfd465f"], 2),
+            node("2810c670", &["5f847765"], 1),
+        ]
+    }
+
+    #[test]
+    fn a_cycle_whose_ids_recompute_is_a_named_break() {
+        for (nodes, id, parent) in [
+            (self_parented(), "f2011e42", "f2011e42"),
+            (pair_and_child(), "2810c670", "5f847765"),
+        ] {
+            for n in &nodes {
+                assert_eq!(fnv1a(&id_preimage(&n.parents, &n.actor, &n.op)), n.id);
+            }
+            assert_eq!(
+                Dag::from_nodes(nodes).first_break_under(fnv1a),
+                broken(id, DagBreakReason::Cyclic, "", parent)
+            );
+        }
+        assert_eq!(DagBreakReason::Cyclic.as_str(), "cyclic history");
+    }
+
+    #[test]
+    fn a_break_in_a_nodes_own_content_or_parents_is_named_before_the_cycle() {
+        let mut tampered = pair_and_child();
+        tampered[0].op = "tampered".into();
+        let t = &tampered[0];
+        let recomputed = fnv1a(&id_preimage(&t.parents, &t.actor, &t.op));
+        assert_eq!(
+            Dag::from_nodes(tampered).first_break_under(fnv1a),
+            broken(
+                "edfd465f",
+                DagBreakReason::ContentIdMismatch,
+                &recomputed,
+                "edfd465f"
+            )
+        );
+
+        let mut orphaned = self_parented();
+        let mut orphan = node("", &["00000000"], 1);
+        orphan.id = fnv1a(&id_preimage(&orphan.parents, &orphan.actor, &orphan.op));
+        let id = orphan.id.clone();
+        orphaned.push(orphan);
+        assert_eq!(
+            Dag::from_nodes(orphaned).first_break_under(fnv1a),
+            broken(&id, DagBreakReason::MissingParent, "", "00000000")
         );
     }
 }

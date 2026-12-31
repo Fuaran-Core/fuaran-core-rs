@@ -3,6 +3,17 @@
 Every change to the crate's public API, newest first. Each entry names the Core commit the crate certifies against
 (`core-pin.json`), and whether that Core version is released.
 
+## 0.0.7-alpha.1, version held — 2026-12-31 — breaking — a DAG whose nodes do not all drain is a break, at Core `6973c334` (`0.44.0`, released)
+
+The pin does not move and no vector answer changes. A closed enum gains a variant, which is breaking for a host that
+matches it exhaustively; the version is held as at D23.6. DECISIONS.md D25.
+
+- `dag::DagBreakReason::Cyclic`, spelled `cyclic history`: `Dag::first_break` answers it once no node fails a check of
+  its own, for the smallest id (UTF-16 ordinal) on or below a cycle, with an empty `expected` and, as `got`, that
+  node's first parent that never drains either. Until now a cycle whose ids recompute had no break. Nobody can compute
+  one under SHA-256, the hash this crate addresses nodes by, so a cyclic DAG still answers a content-id mismatch in
+  practice, and the check no longer rests on that.
+
 ## 0.0.7-alpha.1, unchanged — 2026-12-27 — breaking in bytes — a float halfway between two shortest texts is written with the even digit, at Core `6973c334` (`0.44.0`, released)
 
 No public item changes, so the version stays `0.0.7-alpha.1` (D11.8), and no vector answer moves. The canonical text of

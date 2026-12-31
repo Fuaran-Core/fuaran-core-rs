@@ -1,9 +1,10 @@
 //! The spine's totality and aliasing refusals (Phase 779, DECISIONS.md D23): no
 //! input in this file panics, and no value is written as the bytes of a
-//! different value where the writer is the guarded one.
+//! different value where the writer is the guarded one. And the refusal of a
+//! cyclic DAG (Phase 824, D25).
 
 use fuaran_core::chain::{self, Anchor, BreakReason};
-use fuaran_core::dag::{AppendFault, Dag, DagNode, node_id};
+use fuaran_core::dag::{AppendFault, Dag, DagBreak, DagBreakReason, DagNode, node_id};
 use fuaran_core::decimal;
 use fuaran_core::json::{JVal, PathSeg, RenderFault, render_canonical, try_render_canonical};
 use fuaran_core::number::format_finite_double;
@@ -188,4 +189,33 @@ fn a_parent_id_carrying_the_bar_splices_into_another_nodes_pre_image() {
         dag.append_on(writer, op.to_string(), vec!["p,q|r".to_string()]),
         Err(AppendFault::CommaInParentId("p,q|r".to_string()))
     );
+}
+
+// ─── the cycle ──────────────────────────────────────────────────────────────
+
+#[test]
+fn a_node_that_is_its_own_parent_is_refused_and_a_cycle_has_a_reason_of_its_own() {
+    // Under SHA-256 nobody can compute a cycle whose ids recompute, so the
+    // public walk names the id. `Cyclic` is what is left when every id does
+    // recompute; the crate's own tests reach it under `hash::fnv1a`.
+    let id = "f2011e42".to_string();
+    let actor = human("x");
+    let op = "{\"kind\":\"inc\",\"n\":903751366}".to_string();
+    let recomputed = node_id(std::slice::from_ref(&id), &actor, &op);
+    let dag = Dag::from_nodes(vec![DagNode {
+        id: id.clone(),
+        parents: vec![id.clone()],
+        actor,
+        op,
+    }]);
+    assert_eq!(
+        dag.first_break(),
+        Some(DagBreak {
+            node: id.clone(),
+            reason: DagBreakReason::ContentIdMismatch,
+            expected: recomputed,
+            got: id,
+        })
+    );
+    assert_eq!(DagBreakReason::Cyclic.as_str(), "cyclic history");
 }
